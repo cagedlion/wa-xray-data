@@ -21,7 +21,7 @@ async function get(url, type = "json", tries = 4) {
       const r = await fetch(url, { headers: UA, signal: AbortSignal.timeout(45000) });
       if (!r.ok) throw new Error(r.status + " " + url);
       return type === "json" ? await r.json() : await r.text();
-    } catch (e) { console.warn("  retry", k, url.slice(0, 90), e.message); if (k >= tries) throw e; await sleep(1500 * k); }
+    } catch (e) { console.warn("  retry", k, url.slice(0, 90), e.message); if (k >= tries) throw e; await sleep(/\b429\b/.test(e.message) ? 30000 * k : 2000 * k); }
   }
 }
 const num = (x) => { const v = parseFloat(x); return isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : null; };
@@ -43,14 +43,14 @@ async function terRows() {
       console.log("TER month", m.MonthNumber);
       const rows = [];
       for (let page = 1; page <= 400; page++) {
-        let d = await get(`${AMFI}/api/populate-te-rdata-revised?MF_ID=All&Month=${m.MonthNumber}&strCat=-1&strType=-1&page=${page}&pageSize=100`);
+        let d = await get(`${AMFI}/api/populate-te-rdata-revised?MF_ID=All&Month=${m.MonthNumber}&strCat=-1&strType=-1&page=${page}&pageSize=100`, "json", 8);
         d = Array.isArray(d) ? d[0]?.data : d;
         const data = d?.data || [];
         rows.push(...data);
         const pc = d?.meta?.pageCount || 0;
         if (page % 20 === 1) console.log("  TER page", page, "of", pc);
         if (!data.length || page >= pc) break;
-        await sleep(150);
+        await sleep(1500);   // be gentle: AMFI rate-limits fast clients
       }
       if (rows.length) return rows;
     }
