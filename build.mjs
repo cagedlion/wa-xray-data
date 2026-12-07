@@ -8,6 +8,7 @@
 //   { v:{t:"as of 7 Dec 2026"}, c:[category,...], s:[[name,catIdx,terRegular,terDirect,portfolioId],...],
 //     i:{ISIN:(schemeIdx<<1)|isDirect}, b:{stockISIN:"L"|"M"} }
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import zlib from "node:zlib";
 
 const AMFI = "https://www.amfiindia.com";
 const NAVALL = "https://portal.amfiindia.com/spages/NAVAll.txt";
@@ -73,8 +74,23 @@ async function navIsins() {
   return out;
 }
 
+// The snapshot built into the website's X-ray code: used once to seed carry.json
+async function siteSnapshot() {
+  try {
+    const h = await get("https://www.wealthanalytica.in/wealth-toolkit", "text", 2);
+    const m = h.match(/var DATA_B64 = "([^"]+)"/);
+    return m ? JSON.parse(zlib.inflateSync(Buffer.from(m[1], "base64")).toString("utf8")) : null;
+  } catch (e) { console.warn("Website snapshot unavailable:", e.message); return null; }
+}
+
 async function main() {
   const prev = existsSync("data.json") ? JSON.parse(readFileSync("data.json", "utf8")) : null;
+  // carry.json: last known name, category and expense ratios per portfolio id. Keeps funds whose fund house
+  // has not yet published this month's TER, and links schemes whose names changed.
+  const carry = existsSync("carry.json") ? JSON.parse(readFileSync("carry.json", "utf8")) : {};
+  const seeds = [prev, Object.keys(carry).length ? null : await siteSnapshot()].filter(Boolean);
+  for (const D of seeds) for (const r of D.s || []) if (r[4] && (r[2] || r[3]) && !carry[r[4]]) carry[r[4]] = [r[0], D.c[r[1]], r[2], r[3]];
+  console.log("carry entries", Object.keys(carry).length);
 
   const [rows, catalog, nav] = await Promise.all([terRows(), get(HOLD + "catalog/amfi-lookup.json"), navIsins()]);
 
@@ -99,21 +115,35 @@ async function main() {
     s.push([name, cat(r.SchemeCat_Desc), num(r.R_TER), num(r.D_TER), ""]);
   }
 
+  // TER schemes that carry.json already links to a portfolio id (handles renamed schemes)
+  const pidByName = new Map(Object.entries(carry).map(([pid, v]) => [norm(v[0]), pid]));
+  const pidIdx = new Map();
+  s.forEach((r, k) => { const pid = pidByName.get(norm(r[0])); if (pid && !pidIdx.has(pid)) { r[4] = pid; pidIdx.set(pid, k); } });
+
   // link catalogue parents (portfolio ids) to TER schemes; add parents missing from the TER list
   const entries = Object.values(catalog);
   const parentIdx = new Map();
   for (const e of entries) {
     const p = e.parent_name; if (!p || parentIdx.has(p)) continue;
-    let ix = byNorm.get(norm(p));
+    let ix = pidIdx.get(String(e.portfolio_id));
+    if (ix == null) ix = byNorm.get(norm(p));
     if (ix == null) { const t = tokens(p); let best = -1, bs = 0; byTok.forEach((bt, k) => { if (bt[0] !== t[0]) return; const v = sim(t, bt); if (v > bs) { bs = v; best = k; } }); if (bs >= 0.85) ix = best; }
     if (ix == null) {
       ix = s.length; byNorm.set(norm(p), ix); byTok.push(tokens(p));
       const c = String(e.category || "").replace(/^.*?\(\s*|\s*\)\s*$/g, "");
       s.push([p, cat(c), null, null, ""]);
     }
-    if (!s[ix][4] && e.portfolio_id) s[ix][4] = String(e.portfolio_id);
+    if (!s[ix][4] && e.portfolio_id) { s[ix][4] = String(e.portfolio_id); pidIdx.set(s[ix][4], ix); }
     parentIdx.set(p, ix);
   }
+
+  // fill expense ratios missing this month from the last known values, then remember this month's
+  let carried = 0;
+  for (const r of s) {
+    if (r[2] || r[3]) { if (r[4]) carry[r[4]] = [r[0], cats[r[1]], r[2], r[3]]; continue; }
+    const c = r[4] && carry[r[4]]; if (c && (c[2] || c[3])) { r[2] = c[2]; r[3] = c[3]; carried++; }
+  }
+  console.log("expense ratios carried forward from earlier months:", carried);
 
   // ISIN -> scheme (+ direct flag), using every ISIN the NAV file lists for the plan
   const i = {};
@@ -149,6 +179,7 @@ async function main() {
   const M = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const out = { v: { t: `as of ${d.getUTCDate()} ${M[d.getUTCMonth()]} ${d.getUTCFullYear()}`, built: new Date().toISOString() }, c: cats, s, i, b };
   writeFileSync("data.json", JSON.stringify(out));
+  writeFileSync("carry.json", JSON.stringify(carry));
   console.log("Wrote data.json", out.v.t);
 }
 
