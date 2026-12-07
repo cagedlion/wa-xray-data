@@ -1,0 +1,33 @@
+name: Refresh X-ray fund data
+
+on:
+  schedule:
+    - cron: "17 2 6 * *"   # 6th of every month, 07:47 IST
+  workflow_dispatch: {}     # "Run workflow" button for a manual refresh
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Build data.json
+        run: node build.mjs
+      - name: Commit if changed
+        run: |
+          if git diff --quiet -- data.json && git ls-files --error-unmatch data.json >/dev/null 2>&1; then
+            echo "No change"; exit 0
+          fi
+          git config user.name "wa-xray-bot"
+          git config user.email "wa-xray-bot@users.noreply.github.com"
+          git add data.json
+          git commit -m "Monthly fund data refresh"
+          git push
+      - name: Clear the CDN cache so the website sees the new file
+        run: curl -s "https://purge.jsdelivr.net/gh/cagedlion/wa-xray-data@main/data.json" || true
