@@ -18,10 +18,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function get(url, type = "json", tries = 4) {
   for (let k = 1; ; k++) {
     try {
-      const r = await fetch(url, { headers: UA });
+      const r = await fetch(url, { headers: UA, signal: AbortSignal.timeout(45000) });
       if (!r.ok) throw new Error(r.status + " " + url);
       return type === "json" ? await r.json() : await r.text();
-    } catch (e) { if (k >= tries) throw e; await sleep(1500 * k); }
+    } catch (e) { console.warn("  retry", k, url.slice(0, 90), e.message); if (k >= tries) throw e; await sleep(1500 * k); }
   }
 }
 const num = (x) => { const v = parseFloat(x); return isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : null; };
@@ -35,10 +35,12 @@ function fyOf(d) { const y = d.getUTCFullYear(), m = d.getUTCMonth() + 1; return
 async function terRows() {
   const now = new Date();
   for (const fy of [fyOf(now), fyOf(new Date(now.getTime() - 40 * 864e5))]) {
-    let months = await get(`${AMFI}/api/populate-ter-month?year=${fy}`).catch(() => null);
+    console.log("TER year", fy);
+    let months = await get(`${AMFI}/api/populate-ter-month?year=${fy}`).catch((e) => { console.warn("  months failed:", e.message); return null; });
     months = Array.isArray(months) ? (months[0]?.MonthNumber ? months : months[0]?.data) : months?.data;
     if (!Array.isArray(months) || !months.length) continue;
     for (const m of months.slice(0, 2)) {           // latest month; previous one if latest is empty
+      console.log("TER month", m.MonthNumber);
       const rows = [];
       for (let page = 1; page <= 400; page++) {
         let d = await get(`${AMFI}/api/populate-te-rdata-revised?MF_ID=All&Month=${m.MonthNumber}&strCat=-1&strType=-1&page=${page}&pageSize=100`);
@@ -46,6 +48,7 @@ async function terRows() {
         const data = d?.data || [];
         rows.push(...data);
         const pc = d?.meta?.pageCount || 0;
+        if (page % 20 === 1) console.log("  TER page", page, "of", pc);
         if (!data.length || page >= pc) break;
         await sleep(150);
       }
